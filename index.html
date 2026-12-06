@@ -125,12 +125,12 @@
             </label>
             <label>الجنسية<input type="text" name="nationality"></label>
             <label>المهنة<input type="text" name="occupation"></label>
-            <label>تاريخ الميلاد<input type="text" name="birth_date" class="ltr" placeholder="YYYY-MM-DD"></label>
-            <label>تاريخ انتهاء الوثيقة<input type="text" name="id_expiry" class="ltr" placeholder="YYYY-MM-DD"></label>
+            <label>تاريخ الميلاد<input type="date" name="birth_date" max="2012-12-31"></label>
+            <label>تاريخ انتهاء الوثيقة<input type="date" name="id_expiry"></label>
             <label>صاحب العمل (في الإقامة)<input type="text" name="employer"></label>
             <label>الديانة<input type="text" name="religion"></label>
             <label>مكان الإصدار<input type="text" name="issue_place"></label>
-            <label>تاريخ الإصدار<input type="text" name="issue_date" class="ltr" placeholder="YYYY-MM-DD"></label>
+            <label>تاريخ الإصدار<input type="date" name="issue_date"></label>
           </div>
         </div>
       </div>
@@ -158,9 +158,10 @@
       <div class="card">
         <h2><span class="step">3</span> بيانات التعيين</h2>
         <div class="grid">
-          <label>تاريخ المباشرة<input type="date" name="start_date" required></label>
+          <p class="small full" style="margin:0">فترة التعيين: من 1 ديسمبر 2026 إلى 31 مارس 2027</p>
+          <label>تاريخ المباشرة<input type="date" name="start_date" min="2026-12-01" max="2027-03-31" required></label>
           <label>باشر مع (اسم الشخص)<input type="text" name="started_with" required></label>
-          <label>تاريخ الإيقاف (اختياري)<input type="date" name="stop_date"></label>
+          <label>تاريخ الإيقاف (اختياري)<input type="date" name="stop_date" min="2026-12-01" max="2027-03-31"></label>
           <label>الموقع / الفرع (اختياري)<input type="text" name="location"></label>
           <label class="full">ملاحظات<textarea name="notes" rows="2"></textarea></label>
         </div>
@@ -278,6 +279,42 @@ function updateIbanHint() {
 }
 form.elements.iban.addEventListener("input", updateIbanHint);
 
+/* ---------------- dates: Hijri <-> Gregorian ---------------- */
+const DATE_FIELDS = ["birth_date", "id_expiry", "issue_date", "start_date", "stop_date"];
+const hijriFmt = new Intl.DateTimeFormat("en-u-ca-islamic-umalqura-nu-latn", { timeZone: "UTC", year: "numeric", month: "numeric", day: "numeric" });
+const hijriText = new Intl.DateTimeFormat("ar-SA-u-ca-islamic-umalqura", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" });
+function hijriParts(t) {
+  const p = Object.fromEntries(hijriFmt.formatToParts(new Date(t)).map(x => [x.type, x.value]));
+  return [parseInt(p.year), +p.month, +p.day];
+}
+// Umm al-Qura Hijri (y, m, d) -> "YYYY-MM-DD" Gregorian, by search over days.
+function hijriToGregorian(y, m, d) {
+  const key = (a) => a[0] * 10000 + a[1] * 100 + a[2];
+  const target = key([y, m, d]);
+  let lo = Date.UTC(1900, 0, 1), hi = Date.UTC(2100, 0, 1);
+  while (hi - lo > 86400000) {
+    const mid = lo + Math.floor((hi - lo) / 172800000) * 86400000;
+    if (key(hijriParts(mid)) <= target) lo = mid; else hi = mid;
+  }
+  return key(hijriParts(lo)) === target ? new Date(lo).toISOString().slice(0, 10) : "";
+}
+// Accept what the reader returns; Hijri years (< 1600) are converted to Gregorian.
+function normalizeDate(v) {
+  const m = String(v || "").replace(/[٠-٩]/g, c => "٠١٢٣٤٥٦٧٨٩".indexOf(c)).match(/(\d{4})\D(\d{1,2})\D(\d{1,2})/);
+  if (!m) return "";
+  const [y, mo, d] = [+m[1], +m[2], +m[3]];
+  if (y < 1600) return hijriToGregorian(y, mo, d);
+  return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+function showHijri(el) {
+  let h = el.parentElement.querySelector(".hijri");
+  if (!h) { h = document.createElement("div"); h.className = "hijri small"; el.parentElement.appendChild(h); }
+  h.textContent = el.value ? "الموافق: " + hijriText.format(new Date(el.value + "T00:00:00Z")) : "";
+}
+DATE_FIELDS.forEach(n => form.elements[n].addEventListener("input", () => showHijri(form.elements[n])));
+form.elements.start_date.addEventListener("input", () => { form.elements.stop_date.min = form.elements.start_date.value || "2026-12-01"; });
+const refreshHijri = () => DATE_FIELDS.forEach(n => showHijri(form.elements[n]));
+
 /* ---------------- Claude extraction ---------------- */
 const SCHEMAS = {
   id: {
@@ -288,7 +325,7 @@ const SCHEMAS = {
 - id_number: رقم الهوية/الإقامة (10 أرقام عادةً) بالأرقام الإنجليزية فقط.
 - doc_type: واحد من "هوية وطنية" أو "إقامة" أو "أخرى".
 - nationality و occupation و employer و religion و issue_place: بالعربي كما في الوثيقة إن وجد.
-- التواريخ: بصيغة YYYY-MM-DD. إذا كان التاريخ هجرياً فقط اكتبه كما هو وأضف "هـ" في آخره (مثال 1445-03-12 هـ). إذا وُجد ميلادي وهجري فاستخدم الميلادي.
+- التواريخ: بصيغة YYYY-MM-DD. إذا وُجد ميلادي وهجري فاستخدم الميلادي. إذا كان التاريخ هجرياً فقط فاكتبه هجرياً بنفس الصيغة (مثال 1445-03-12) وسيتم تحويله تلقائياً.
 - حوّل الأرقام العربية (٠١٢٣) إلى إنجليزية (0123).
 - إذا لم يظهر حقل أو لم يكن مقروءاً اترك قيمته "" ولا تخمّن.
 - notes: اذكر باختصار أي شيء غير واضح أو مشكوك فيه، أو "" إذا كل شيء واضح.`,
@@ -357,10 +394,11 @@ document.querySelectorAll('.drop input[type=file]').forEach(inp => {
       let filled = 0;
       for (const f of SCHEMAS[kind].fields) {
         const el = form.elements[f]; if (!el) continue;
-        el.value = data[f] || ""; el.classList.toggle("flag", !data[f]);
-        if (data[f]) filled++;
+        const v = el.type === "date" ? normalizeDate(data[f]) : (data[f] || "");
+        el.value = v; el.classList.toggle("flag", !v);
+        if (v) filled++;
       }
-      if (kind === "bank") updateIbanHint();
+      if (kind === "bank") updateIbanHint(); else refreshHijri();
       setStatus(kind, "ok", `✓ تمت القراءة (${filled} حقل) — راجع البيانات قبل الحفظ` + (data.notes ? `<br><span style="color:var(--warn)">⚠ ${escapeHtml(data.notes)}</span>` : ""));
       checkNameMatch();
     } catch (e) {
@@ -396,6 +434,8 @@ function resetForm() {
   for (const k of ["Id", "Bank"]) { $("#img" + k).hidden = true; $("#img" + k).removeAttribute("src"); }
   setStatus("id", "", ""); setStatus("bank", "", "");
   document.querySelectorAll(".flag").forEach(e => e.classList.remove("flag"));
+  document.querySelectorAll(".hijri").forEach(e => e.textContent = "");
+  form.elements.stop_date.min = "2026-12-01";
   $("#ibanHint").textContent = ""; $("#btnSave").textContent = "💾 حفظ الموظف";
 }
 $("#btnReset").onclick = () => { if (confirm("مسح كل البيانات في النموذج؟")) resetForm(); };
@@ -426,7 +466,8 @@ form.addEventListener("submit", async (ev) => {
 async function editRecord(id) {
   const r = (await allRecords()).find(x => x.id === id); if (!r) return;
   resetForm(); showTab("new");
-  for (const [k, v] of Object.entries(r)) if (form.elements[k] && typeof v === "string") form.elements[k].value = v;
+  for (const [k, v] of Object.entries(r)) if (form.elements[k] && typeof v === "string") form.elements[k].value = DATE_FIELDS.includes(k) ? normalizeDate(v) : v;
+  refreshHijri();
   if (r.id_image) { $("#imgId").src = r.id_image; $("#imgId").hidden = false; }
   if (r.bank_image) { $("#imgBank").src = r.bank_image; $("#imgBank").hidden = false; }
   updateIbanHint(); $("#btnSave").textContent = "💾 تحديث الموظف";
