@@ -186,6 +186,7 @@
   <section id="tab-list" hidden>
     <div class="toolbar">
       <input type="text" id="search" placeholder="بحث بالاسم أو رقم الهوية…">
+      <button class="btn sm primary" type="button" id="btnResend">⬆ إرسال غير المُرسَل</button>
       <button class="btn sm" type="button" id="btnXlsx">⬇ Excel</button>
       <button class="btn sm" type="button" id="btnCsv">⬇ CSV</button>
       <button class="btn sm" type="button" id="btnJson">⬇ JSON</button>
@@ -199,6 +200,16 @@
     <h3>الإعدادات</h3>
     <p class="small">المفتاح يُحفظ على هذا الجهاز فقط ويُستخدم لإرسال الصور إلى Claude لقراءتها. لا تشارك المفتاح، واستخدم مفتاحاً خاصاً بهذا التطبيق مع حد إنفاق.</p>
     <label>Claude API Key<input type="password" id="apiKey" class="ltr" placeholder="sk-ant-..."></label>
+    <label style="margin-top:10px">اسم المشرف (هذا الجهاز)<input type="text" id="supName"></label>
+    <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
+    <p class="small" style="margin:0 0 6px">الإرسال إلى Google Sheet</p>
+    <label>رابط الإرسال (Web app URL)<input type="text" id="sheetUrl" class="ltr" placeholder="https://script.google.com/macros/s/.../exec"></label>
+    <label style="margin-top:8px">رمز الإرسال<input type="password" id="sheetToken" class="ltr"></label>
+    <div class="actions" style="margin-top:10px">
+      <button class="btn sm" type="button" id="btnTestSheet">اختبار الاتصال</button>
+      <button class="btn sm" type="button" id="btnSetupLink">🔗 نسخ رابط إعداد للمشرفين</button>
+    </div>
+    <div class="status" id="settingsStatus"></div>
     <div class="actions" style="margin-top:14px">
       <button class="btn primary" value="save" id="btnKeySave">حفظ</button>
       <button class="btn" value="cancel">إغلاق</button>
@@ -229,16 +240,47 @@ const putRecord = (rec) => req(tx("readwrite").put(rec));
 const delRecord = (id) => req(tx("readwrite").delete(id));
 
 /* ---------------- settings ---------------- */
-const getKey = () => { try { return localStorage.getItem("anthropic_key") || ""; } catch { return ""; } };
+const getSetting = (k) => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
+const setSetting = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const getKey = () => getSetting("anthropic_key");
 const refreshBanner = () => { $("#keyBanner").hidden = !!getKey(); };
-window.openSettings = () => { $("#apiKey").value = getKey(); $("#dlgSettings").showModal(); };
+const SETTINGS = { apiKey: "anthropic_key", supName: "supervisor", sheetUrl: "sheet_url", sheetToken: "sheet_token" };
+window.openSettings = () => {
+  for (const [id, k] of Object.entries(SETTINGS)) $("#" + id).value = getSetting(k);
+  $("#settingsStatus").textContent = "";
+  $("#dlgSettings").showModal();
+};
+const saveSettingsForm = () => { for (const [id, k] of Object.entries(SETTINGS)) setSetting(k, $("#" + id).value.trim()); refreshBanner(); };
 $("#btnSettings").onclick = openSettings;
 $("#dlgSettings").addEventListener("close", () => {
-  if ($("#dlgSettings").returnValue === "save") {
-    try { localStorage.setItem("anthropic_key", $("#apiKey").value.trim()); } catch {}
-    refreshBanner(); toast("تم حفظ المفتاح");
-  }
+  if ($("#dlgSettings").returnValue === "save") { saveSettingsForm(); toast("تم حفظ الإعدادات"); }
 });
+$("#btnTestSheet").onclick = async () => {
+  saveSettingsForm();
+  const st = $("#settingsStatus"); st.className = "status busy"; st.innerHTML = '<span class="spin"></span> جاري الاختبار…';
+  try {
+    const r = await fetch(getSetting("sheet_url")).then(r => r.json());
+    st.className = "status " + (r.ok ? "ok" : "err"); st.textContent = r.ok ? "✓ الاتصال بالجدول يعمل" : "✗ " + r.error;
+  } catch { st.className = "status err"; st.textContent = "✗ تعذّر الاتصال — تأكد من الرابط وأن النشر لـ (Anyone)"; }
+};
+// One link that sets up a supervisor's phone (contains the key and send code: share privately).
+$("#btnSetupLink").onclick = async () => {
+  saveSettingsForm();
+  const cfg = { k: getSetting("anthropic_key"), u: getSetting("sheet_url"), t: getSetting("sheet_token") };
+  const link = location.origin + location.pathname + "#setup=" + btoa(unescape(encodeURIComponent(JSON.stringify(cfg))));
+  try { await navigator.clipboard.writeText(link); toast("تم نسخ رابط الإعداد — أرسله للمشرف بشكل خاص"); }
+  catch { prompt("انسخ رابط الإعداد:", link); }
+};
+if (location.hash.startsWith("#setup=")) {
+  try {
+    const cfg = JSON.parse(decodeURIComponent(escape(atob(location.hash.slice(7)))));
+    if (cfg.k) setSetting("anthropic_key", cfg.k);
+    if (cfg.u) setSetting("sheet_url", cfg.u);
+    if (cfg.t) setSetting("sheet_token", cfg.t);
+    history.replaceState(null, "", location.pathname);
+    setTimeout(() => { toast("✓ تم إعداد الجهاز"); if (!getSetting("supervisor")) openSettings(); }, 300);
+  } catch { toast("رابط الإعداد غير صالح"); }
+}
 refreshBanner();
 
 /* ---------------- tabs ---------------- */
@@ -481,11 +523,47 @@ form.addEventListener("submit", async (ev) => {
     updated_at: new Date().toISOString(),
     id_image: images.id ?? prev?.id_image ?? null,
     bank_image: images.bank ?? prev?.bank_image ?? null,
+    id_image_url: images.id ? "" : (prev?.id_image_url || ""),
+    bank_image_url: images.bank ? "" : (prev?.bank_image_url || ""),
+    supervisor: prev?.supervisor || getSetting("supervisor"),
+    sent: false,
   };
   await putRecord(rec);
-  toast("✓ تم حفظ " + (rec.name_ar || rec.name_en));
+  const name = rec.name_ar || rec.name_en;
   resetForm(); updateCount();
+  if (!getSetting("sheet_url")) return toast("✓ تم حفظ " + name + " على الجهاز (الإرسال غير مُعدّ)");
+  toast("⏳ جاري إرسال " + name + "…");
+  toast(await sendRecord(rec) ? "✓ تم حفظ وإرسال " + name : "⚠ حُفظ " + name + " على الجهاز ولم يُرسل — أعد الإرسال من السجلات");
 });
+
+/* ---------------- send to Google Sheet ---------------- */
+async function sendRecord(rec) {
+  const url = getSetting("sheet_url"); if (!url) return false;
+  const payload = {
+    token: getSetting("sheet_token"),
+    headers: COLUMNS.map(c => c[1]),
+    values: COLUMNS.map(([k]) => rec[k] ?? ""),
+    record: { id: rec.id, id_number: rec.id_number },
+    supervisor: rec.supervisor || getSetting("supervisor"),
+    id_image: rec.id_image_url ? null : rec.id_image,
+    bank_image: rec.bank_image_url ? null : rec.bank_image,
+  };
+  try {
+    // text/plain body = simple request (no CORS preflight), which Apps Script accepts.
+    const r = await fetch(url, { method: "POST", body: JSON.stringify(payload) }).then(r => r.json());
+    if (!r.ok) { console.warn("Sheet error:", r.error); return false; }
+    await putRecord({ ...rec, sent: true, sent_at: new Date().toISOString(), id_image_url: r.id_image_url || rec.id_image_url, bank_image_url: r.bank_image_url || rec.bank_image_url });
+    return true;
+  } catch (e) { console.warn("Send failed:", e); return false; }
+}
+$("#btnResend").onclick = async () => {
+  const pending = (await allRecords()).filter(r => !r.sent);
+  if (!pending.length) return toast("كل السجلات مُرسلة ✓");
+  if (!getSetting("sheet_url")) { openSettings(); return toast("أدخل رابط الإرسال أولاً"); }
+  toast(`⏳ جاري إرسال ${pending.length}…`);
+  let ok = 0; for (const r of pending) if (await sendRecord(r)) ok++;
+  toast(`✓ أُرسل ${ok} من ${pending.length}`); renderList();
+};
 
 async function editRecord(id) {
   const r = (await allRecords()).find(x => x.id === id); if (!r) return;
@@ -512,7 +590,7 @@ async function renderList() {
   box.innerHTML = recs.map(r => `
     <div class="rec">
       <div>
-        <div class="name">${escapeHtml(r.name_ar || r.name_en)} ${r.stop_date ? '<span class="pill off">موقوف</span>' : '<span class="pill">على رأس العمل</span>'}</div>
+        <div class="name">${escapeHtml(r.name_ar || r.name_en)} ${r.stop_date ? '<span class="pill off">موقوف</span>' : '<span class="pill">على رأس العمل</span>'} ${r.sent ? '<span class="pill">✓ أُرسل</span>' : '<span class="pill off">⏳ لم يُرسل</span>'}</div>
         <div class="meta">
           <span>🆔 ${escapeHtml(r.id_number)}</span>
           <span>${escapeHtml(r.nationality)}</span>
@@ -541,7 +619,7 @@ const COLUMNS = [
   ["employer","صاحب العمل"],["religion","الديانة"],["issue_place","مكان الإصدار"],["issue_date","تاريخ الإصدار"],
   ["bank_holder","اسم صاحب الحساب"],["bank_name","البنك"],["account_number","رقم الحساب"],["iban","الآيبان"],
   ["start_date","تاريخ المباشرة"],["started_with","باشر مع"],["stop_date","تاريخ الإيقاف"],["location","الموقع"],["notes","ملاحظات"],
-  ["created_at","تاريخ الإدخال"],
+  ["created_at","تاريخ الإدخال"],["supervisor","المشرف"],
 ];
 async function rows() { return (await allRecords()).map(r => Object.fromEntries(COLUMNS.map(([k, h]) => [h, r[k] ?? ""]))); }
 const stamp = () => new Date().toISOString().slice(0, 10);
