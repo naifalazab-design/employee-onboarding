@@ -80,6 +80,14 @@
   .spin { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; display: inline-block; animation: s .8s linear infinite; vertical-align: -2px; }
   @keyframes s { to { transform: rotate(360deg); } }
   [hidden] { display: none !important; }
+  /* Upload-only until data is pulled; then a read-only summary */
+  .upload:has(.review[hidden]) { grid-template-columns: 1fr; }
+  .upload:has(.review[hidden]) .drop { max-width: 360px; margin-inline: auto; width: 100%; }
+  .review-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 14px; color: var(--brand); }
+  .review input[readonly] { background: transparent; border-color: transparent; padding-inline: 0; font-weight: 600; margin-top: 0; }
+  .review input[readonly]:focus { outline: none; }
+  .review input[readonly].flag { background: var(--warn-soft) !important; padding-inline: 8px; }
+  .review input[readonly][value=""]:not(:focus)::placeholder { color: var(--muted); }
 </style>
 </head>
 <body>
@@ -116,13 +124,12 @@
             </div>
             <div class="status" id="statusId"></div>
           </div>
-          <div class="grid">
+          <div class="grid review" id="gridId" hidden>
+            <div class="full review-head"><span>البيانات المستخرجة من الهوية</span><button type="button" class="btn sm" data-unlock="gridId">✏ تعديل</button></div>
             <label>الاسم (عربي)<input type="text" name="name_ar"></label>
             <label>الاسم (إنجليزي)<input type="text" name="name_en" class="ltr"></label>
             <label>رقم الهوية / الإقامة<input type="text" name="id_number" class="ltr" inputmode="numeric"></label>
-            <label>نوع الوثيقة
-              <select name="doc_type"><option value="">—</option><option>هوية وطنية</option><option>إقامة</option><option>أخرى</option></select>
-            </label>
+            <label>نوع الوثيقة<input type="text" name="doc_type"></label>
             <label>الجنسية<input type="text" name="nationality"></label>
             <label>المهنة<input type="text" name="occupation"></label>
             <label>تاريخ الميلاد<input type="date" name="birth_date" max="2012-12-31"></label>
@@ -146,7 +153,8 @@
             </div>
             <div class="status" id="statusBank"></div>
           </div>
-          <div class="grid">
+          <div class="grid review" id="gridBank" hidden>
+            <div class="full review-head"><span>البيانات المستخرجة من البنك</span><button type="button" class="btn sm" data-unlock="gridBank">✏ تعديل</button></div>
             <label class="full">اسم صاحب الحساب (كما في البنك)<input type="text" name="bank_holder"></label>
             <label>اسم البنك<input type="text" name="bank_name"></label>
             <label>رقم الحساب<input type="text" name="account_number" class="ltr" inputmode="numeric"></label>
@@ -168,7 +176,7 @@
       </div>
 
       <div class="actions">
-        <button class="btn primary" type="submit" id="btnSave">💾 حفظ الموظف</button>
+        <button class="btn primary" type="submit" id="btnSave">✔ تأكيد وحفظ</button>
         <button class="btn" type="button" id="btnReset">مسح النموذج</button>
       </div>
     </form>
@@ -381,6 +389,19 @@ async function extract(kind, dataUrl) {
 }
 
 const images = { id: null, bank: null };
+
+// Show the pulled data as a read-only summary (locked) or as editable fields.
+function showReview(kind, locked) {
+  const grid = $(kind === "id" ? "#gridId" : "#gridBank");
+  grid.hidden = false;
+  grid.querySelectorAll("input").forEach(i => { i.readOnly = locked; if (i.type === "date") i.readOnly = locked; });
+  grid.querySelector("[data-unlock]").hidden = !locked;
+}
+document.querySelectorAll("[data-unlock]").forEach(b => b.onclick = () => {
+  const grid = document.getElementById(b.dataset.unlock);
+  grid.querySelectorAll("input").forEach(i => i.readOnly = false);
+  b.hidden = true; grid.querySelector("input").focus();
+});
 document.querySelectorAll('.drop input[type=file]').forEach(inp => {
   inp.addEventListener("change", async () => {
     const file = inp.files[0]; if (!file) return;
@@ -399,11 +420,13 @@ document.querySelectorAll('.drop input[type=file]').forEach(inp => {
         if (v) filled++;
       }
       if (kind === "bank") updateIbanHint(); else refreshHijri();
+      showReview(kind, true);
       setStatus(kind, "ok", `✓ تمت القراءة (${filled} حقل) — راجع البيانات قبل الحفظ` + (data.notes ? `<br><span style="color:var(--warn)">⚠ ${escapeHtml(data.notes)}</span>` : ""));
       checkNameMatch();
     } catch (e) {
       console.error(e);
-      setStatus(kind, "err", "✗ " + escapeHtml(friendlyError(e)));
+      setStatus(kind, "err", "✗ " + escapeHtml(friendlyError(e)) + "<br>يمكنك إدخال البيانات يدوياً أدناه أو رفع صورة أوضح.");
+      showReview(kind, false);
     } finally { inp.value = ""; }
   });
 });
@@ -435,6 +458,7 @@ function resetForm() {
   setStatus("id", "", ""); setStatus("bank", "", "");
   document.querySelectorAll(".flag").forEach(e => e.classList.remove("flag"));
   document.querySelectorAll(".hijri").forEach(e => e.textContent = "");
+  $("#gridId").hidden = $("#gridBank").hidden = true;
   form.elements.stop_date.min = "2026-12-01";
   $("#ibanHint").textContent = ""; $("#btnSave").textContent = "💾 حفظ الموظف";
 }
@@ -470,7 +494,8 @@ async function editRecord(id) {
   refreshHijri();
   if (r.id_image) { $("#imgId").src = r.id_image; $("#imgId").hidden = false; }
   if (r.bank_image) { $("#imgBank").src = r.bank_image; $("#imgBank").hidden = false; }
-  updateIbanHint(); $("#btnSave").textContent = "💾 تحديث الموظف";
+  showReview("id", true); showReview("bank", true);
+  updateIbanHint(); $("#btnSave").textContent = "✔ تحديث الموظف";
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
