@@ -313,11 +313,9 @@ async function extract(kind, dataUrl) {
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
   const spec = SCHEMAS[kind];
   const props = Object.fromEntries([...spec.fields, "notes"].map(f => [f, { type: "string" }]));
-  const response = await client.beta.messages.create({
+  const params = {
     model: MODEL,
     max_tokens: 4000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
     output_config: {
       effort: "low",
       format: { type: "json_schema", schema: { type: "object", properties: props, required: Object.keys(props), additionalProperties: false } },
@@ -329,7 +327,17 @@ async function extract(kind, dataUrl) {
         { type: "text", text: spec.prompt },
       ],
     }],
-  });
+  };
+  let response;
+  try {
+    // Server-side fallback: if the model declines, the API retries on a fallback model.
+    response = await client.beta.messages.create({ ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" });
+  } catch (e) {
+    // If this account/key doesn't accept the fallback option, retry as a plain request.
+    if (!(e instanceof Anthropic.BadRequestError)) throw e;
+    console.warn("Fallback request rejected, retrying plain:", e.message);
+    response = await client.messages.create(params);
+  }
   if (response.stop_reason === "refusal") throw new Error("تعذّرت قراءة الصورة — جرّب صورة أوضح أو أدخل البيانات يدوياً");
   const text = response.content.filter(b => b.type === "text").map(b => b.text).join("");
   return JSON.parse(text);
